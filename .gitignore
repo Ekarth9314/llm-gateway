@@ -15,9 +15,9 @@ htmlcov/
 .env.*
 !.env.example
 
-# Node / Dashboard (Phase 7)
-dashboard/node_modules/
-dashboard/dist/
+# Local usage database
+*.db
+*.db-*
 
 # IDE / OS
 .vscode/

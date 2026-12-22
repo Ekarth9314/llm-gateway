@@ -1,7 +1,17 @@
+from enum import Enum
+
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+
+
+class Recovery(Enum):
+    """What the router may do after a provider error."""
+
+    NONE = "none"  # The request itself is at fault; another provider would refuse it too.
+    FALLBACK = "fallback"  # Go straight to the next model.
+    RETRY = "retry"  # Try the same model again, then the next one.
 
 
 class GatewayError(Exception):
@@ -16,6 +26,8 @@ class GatewayError(Exception):
         code: str | None = None,
         param: str | None = None,
         headers: dict[str, str] | None = None,
+        recovery: Recovery = Recovery.NONE,
+        provider_down: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -24,6 +36,9 @@ class GatewayError(Exception):
         self.code = code
         self.param = param
         self.headers = headers
+        self.recovery = recovery
+        self.provider_down = provider_down
+        self.attempts = 0  # Provider calls made, filled in by the router.
 
     def to_body(self) -> dict[str, dict[str, str | None]]:
         return {
@@ -43,7 +58,7 @@ async def _handle_gateway_error(_request: Request, exc: Exception) -> Response:
 
 async def _handle_validation_error(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, RequestValidationError)
-    if not request.url.path.startswith("/v1/"):
+    if not request.url.path.startswith(("/v1/", "/admin/")):
         return await request_validation_exception_handler(request, exc)
 
     # Report only where the problem is, never the submitted value: it may hold prompt text.

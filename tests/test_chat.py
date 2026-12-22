@@ -53,7 +53,7 @@ async def test_rejects_everyone_when_no_gateway_keys_are_set(test_settings: Sett
     settings = test_settings.model_copy(update={"gateway_api_keys": SecretStr(" , ")})
     response = await call(settings, unreachable, headers={"Authorization": "Bearer "})
     assert response.status_code == 401
-    assert response.json()["error"]["code"] == "gateway_keys_not_configured"
+    assert response.json()["error"]["code"] == "invalid_api_key"
 
 
 async def test_forwards_body_and_swaps_in_the_provider_key(test_settings: Settings) -> None:

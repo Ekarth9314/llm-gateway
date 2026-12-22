@@ -5,7 +5,7 @@ from gateway.core.errors import GatewayError
 from gateway.providers.base import Provider
 from gateway.providers.openai_compatible import OpenAICompatibleProvider
 
-PROVIDER_NAMES = ("openai", "gemini", "ollama")
+PROVIDER_NAMES = ("openai", "anthropic", "gemini", "ollama")
 
 
 class ProviderRegistry:
@@ -53,6 +53,17 @@ def build_registry(settings: Settings, client: httpx.AsyncClient) -> ProviderReg
         providers.append(
             OpenAICompatibleProvider(
                 "openai", base_url=settings.openai_base_url, api_key=openai_key, client=client
+            )
+        )
+    if anthropic_key := settings.anthropic_api_key.get_secret_value():
+        # Anthropic's own OpenAI-compatible endpoint. It ignores some options, such as
+        # reasoning_effort, and has no prompt caching; a native adapter would lift that.
+        providers.append(
+            OpenAICompatibleProvider(
+                "anthropic",
+                base_url=settings.anthropic_base_url,
+                api_key=anthropic_key,
+                client=client,
             )
         )
     if gemini_key := settings.gemini_api_key.get_secret_value():

@@ -1,1 +1,1 @@
-"""PII redaction and safety guardrails (added in Phase 6)."""
+"""PII redaction and safety guardrails."""

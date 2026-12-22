@@ -1,1 +1,1 @@
-"""Rate limiting and budget enforcement (added in Phase 3)."""
+"""Rate limiting and budget enforcement."""

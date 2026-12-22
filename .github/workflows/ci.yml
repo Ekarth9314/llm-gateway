@@ -65,5 +65,10 @@ jobs:
       - name: Run unit tests
         run: uv run --frozen pytest -m "not integration"
 
+      - name: Run the same tests on Postgres with pgvector
+        run: uv run --frozen pytest -m "not integration"
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://gateway:gateway@localhost:5432/llm_gateway
+
       - name: Run integration tests
         run: uv run --frozen pytest -m integration

@@ -1,17 +1,17 @@
 import asyncio
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import APIRouter, Depends, Header, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.types import Receive, Scope, Send
 
 from gateway.core.errors import GatewayError
-from gateway.core.security import require_api_key
-from gateway.providers.base import Provider, ProviderStream
+from gateway.core.pipeline import ChatPipeline
+from gateway.core.security import Caller, require_api_key
+from gateway.providers.base import Provider
 from gateway.providers.registry import ProviderRegistry
 
-router = APIRouter(prefix="/v1", tags=["openai"], dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/v1", tags=["openai"])
 
 
 class ChatCompletionRequest(BaseModel):
@@ -24,50 +24,40 @@ class ChatCompletionRequest(BaseModel):
     stream: bool | None = None
 
 
-class ProviderStreamingResponse(StreamingResponse):
-    """Closes the provider connection however the response ends, including on disconnect."""
-
-    def __init__(self, stream: ProviderStream) -> None:
-        super().__init__(
-            stream,
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-        self._stream = stream
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            await self._stream.aclose()
-
-
 @router.post("/chat/completions", response_model=None)
-async def chat_completions(payload: ChatCompletionRequest, request: Request) -> Response:
-    """Create a chat completion with the provider named in ``model``."""
-    registry: ProviderRegistry = request.app.state.providers
-    provider, model = registry.resolve(payload.model)
-    body = {**payload.model_dump(exclude_unset=True), "model": model}
+async def chat_completions(
+    payload: ChatCompletionRequest,
+    request: Request,
+    caller: Annotated[Caller, Depends(require_api_key)],
+    cache_control: Annotated[str, Header()] = "",
+) -> Response:
+    """Create a chat completion with the model or route named in ``model``.
 
-    if payload.stream:
-        return ProviderStreamingResponse(await provider.open_chat_stream(body))
-    return JSONResponse(await provider.chat(body))
+    Send ``Cache-Control: no-cache`` for a fresh reply, or ``no-store`` to skip the cache.
+    """
+    pipeline: ChatPipeline = request.app.state.pipeline
+    return await pipeline.handle(caller, payload.model_dump(exclude_unset=True), cache_control)
 
 
-@router.get("/models")
+@router.get("/models", dependencies=[Depends(require_api_key)])
 async def list_models(request: Request) -> dict[str, Any]:
-    """List models from every reachable provider, named the way ``model`` expects them."""
+    """List routes, and models from every reachable provider, as ``model`` expects them."""
     registry: ProviderRegistry = request.app.state.providers
+    pipeline: ChatPipeline = request.app.state.pipeline
+    routes = [
+        {"id": name, "object": "model", "owned_by": "gateway"}
+        for name in pipeline.router.route_names
+    ]
     results = await asyncio.gather(*(_provider_models(p) for p in registry.providers))
     available = [models for models in results if models is not None]
-    if not available:
+    if not available and not routes:
         raise GatewayError(
             502,
             "No configured provider could list its models.",
             error_type="provider_error",
             code="provider_unavailable",
         )
-    return {"object": "list", "data": [model for models in available for model in models]}
+    return {"object": "list", "data": routes + [m for models in available for m in models]}
 
 
 async def _provider_models(provider: Provider) -> list[dict[str, Any]] | None:

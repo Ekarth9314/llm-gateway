@@ -5,11 +5,12 @@ from typing import Any
 
 import httpx
 
-from gateway.core.errors import GatewayError
+from gateway.core.errors import GatewayError, Recovery
 
 logger = logging.getLogger(__name__)
 
 MODEL_LIST_TIMEOUT_SECONDS = 10.0
+EMBEDDING_TIMEOUT_SECONDS = 10.0
 
 
 class OpenAICompatibleProvider:
@@ -50,6 +51,23 @@ class OpenAICompatibleProvider:
             raise self._status_error(response)
         return OpenAICompatibleStream(self, response)
 
+    async def embed(self, model: str, text: str) -> tuple[list[float], int]:
+        request = self._client.build_request(
+            "POST",
+            f"{self._base_url}/embeddings",
+            json={"model": model, "input": text},
+            headers=self._headers,
+            timeout=EMBEDDING_TIMEOUT_SECONDS,
+        )
+        payload = await self._send_json(request)
+        try:
+            embedding = [float(value) for value in payload["data"][0]["embedding"]]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise self._unavailable("returned an embedding the gateway could not read") from exc
+        usage = payload.get("usage")
+        tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+        return embedding, tokens or 0
+
     async def list_models(self) -> list[dict[str, Any]]:
         request = self._client.build_request(
             "GET",
@@ -84,6 +102,9 @@ class OpenAICompatibleProvider:
                 f"Provider '{self._name}' timed out.",
                 error_type="provider_error",
                 code="provider_timeout",
+                # Not retried: another long wait, and the provider may bill both attempts.
+                recovery=Recovery.FALLBACK,
+                provider_down=True,
             )
         return self._unavailable("could not be reached")
 
@@ -93,6 +114,8 @@ class OpenAICompatibleProvider:
             f"Provider '{self._name}' {problem}.",
             error_type="provider_error",
             code="provider_unavailable",
+            recovery=Recovery.RETRY,
+            provider_down=True,
         )
 
     def _status_error(self, response: httpx.Response) -> GatewayError:
@@ -106,6 +129,7 @@ class OpenAICompatibleProvider:
                 f"Provider '{self._name}' rejected the gateway's credentials.",
                 error_type="provider_error",
                 code="provider_auth_failed",
+                recovery=Recovery.FALLBACK,
             )
         if not 400 <= status < 500:
             return self._unavailable(f"returned HTTP {status}")
@@ -120,6 +144,7 @@ class OpenAICompatibleProvider:
             code=_text(detail.get("code")),
             param=_text(detail.get("param")),
             headers={"Retry-After": retry_after} if retry_after else None,
+            recovery=Recovery.RETRY if status == 429 else Recovery.NONE,
         )
 
 

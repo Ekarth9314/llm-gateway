@@ -1,1 +1,1 @@
-"""Exact and semantic caching (added in Phase 5)."""
+"""Exact and semantic caching."""

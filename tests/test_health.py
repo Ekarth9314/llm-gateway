@@ -107,6 +107,7 @@ def test_json_formatter_outputs_structured_json() -> None:
 
 @pytest.mark.integration
 async def test_ready_integration_against_live_services() -> None:
+    # The services come from DATABASE_URL and REDIS_URL.
     settings = Settings(environment="test", log_level="WARNING")
     async for client in make_client(settings):
         response = await client.get("/ready")

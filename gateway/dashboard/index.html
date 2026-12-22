@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Gateway</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10);
+    --series: #257de0; --series-hover: #1b64be; --wash: rgba(11,11,11,.04);
+    --good: #0aac23; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10);
+      --series: #338ced; --series-hover: #6aabf1; --wash: rgba(255,255,255,.05);
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main, header { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; gap: 12px; padding-top: 24px; padding-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; flex: 1; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+  .grid > .card { min-width: 0; }
+  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 16px; }
+  .tiles .card { margin: 0; }
+  .label, .note { color: var(--ink-2); font-size: 13px; }
+  .value { font-size: 26px; font-weight: 600; line-height: 1.3; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-bottom: 16px; }
+  button, input { font: inherit; color: inherit; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); padding: 6px 12px; }
+  button { cursor: pointer; }
+  button:hover { background: var(--wash); }
+  button[aria-pressed="true"], button.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+  label input { color: var(--ink); width: 160px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th { color: var(--ink-2); font-weight: 500; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.empty { color: var(--ink-2); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--good); }
+  .dot.bad { background: var(--critical); }
+  .status { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+  .error { color: var(--ink); border-left: 3px solid var(--critical); padding: 4px 10px; margin: 0 0 16px; }
+  .secret { background: var(--wash); border-radius: 6px; padding: 12px; margin-bottom: 16px; }
+  .secret code { display: block; overflow-wrap: anywhere; margin: 6px 0; font-size: 14px; }
+  svg { display: block; width: 100%; height: 200px; }
+  svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+  svg .bar { fill: var(--series); }
+  svg .hit { fill: transparent; outline: none; }
+  svg .hit:hover + .bar, svg .hit:focus + .bar { fill: var(--series-hover); }
+  #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; font-size: 13px; z-index: 2; }
+  #tip strong { display: block; font-size: 15px; }
+  #content.loading { opacity: .5; }
+  details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-top: 8px; }
+  #login { max-width: 380px; margin: 12vh auto; }
+  #login form { display: grid; gap: 12px; }
+  #login input { width: 100%; }
+</style>
+</head>
+<body>
+<section id="login" class="card" hidden>
+  <h2>LLM Gateway</h2>
+  <form>
+    <label>Admin key <input type="password" autocomplete="off" required></label>
+    <button class="primary">Open dashboard</button>
+    <p class="note">This is the ADMIN_API_KEY from your settings. It is kept in this browser tab until you close it.</p>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header>
+    <h1>LLM Gateway</h1>
+    <button id="refresh">Refresh</button>
+    <button id="signout">Sign out</button>
+  </header>
+  <main>
+    <div class="row" id="ranges" role="group" aria-label="Date range">
+      <button data-days="1">Last 24 hours</button>
+      <button data-days="7">Last 7 days</button>
+      <button data-days="30">Last 30 days</button>
+      <button data-days="90">Last 90 days</button>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div id="content">
+      <div class="tiles" id="tiles"></div>
+      <div class="grid">
+        <section class="card"><h2 id="requests-title">Requests</h2><div id="requests-chart"></div></section>
+        <section class="card"><h2 id="cost-title">Cost</h2><div id="cost-chart"></div></section>
+      </div>
+      <div class="grid">
+        <section class="card"><h2>By model</h2><div class="scroll" id="by-model"></div></section>
+        <section class="card"><h2>By key</h2><div class="scroll" id="by-key"></div></section>
+      </div>
+      <section class="card"><h2>Providers and features</h2><div class="status" id="status"></div></section>
+      <section class="card">
+        <h2>Gateway keys</h2>
+        <form id="new-key" class="row">
+          <label>Name <input name="name" required maxlength="100"></label>
+          <label>Requests per minute <input name="requests_per_minute" type="number" min="1" step="1"></label>
+          <label>Tokens per minute <input name="tokens_per_minute" type="number" min="1" step="1"></label>
+          <label>Monthly budget (USD) <input name="monthly_budget_usd" type="number" min="0.01" step="0.01"></label>
+          <button class="primary">Create key</button>
+        </form>
+        <div class="secret" id="created" hidden>
+          Copy this key now. It won't be shown again.
+          <code></code>
+          <button type="button">Copy</button>
+        </div>
+        <div class="scroll" id="keys"></div>
+      </section>
+      <section class="card"><h2>Latest requests</h2><div class="scroll" id="recent"></div></section>
+    </div>
+  </main>
+</div>
+<div id="tip" hidden></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let adminKey = sessionStorage.getItem("adminKey") || "";
+let days = 7;
+
+// Names and models come from callers, so all text goes in through textContent, never as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function svg(tag, attributes, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+const whole = (n) => Math.round(n).toLocaleString("en-US");
+const compact = (n) => n < 10000 ? whole(n)
+  : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 });
+function money(n) {
+  if (n === null) return "No price";
+  if (n === 0) return "$0";
+  if (n < 0.0001) return "<$0.0001";
+  return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: n < 1 ? 4 : 2 });
+}
+const limit = (n) => n === null ? "Default" : whole(n);
+const dateTime = (s) => new Date(s * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+// Daily totals cover UTC days, so their labels use UTC too.
+const bucketLabel = (s, size) => size < 86400
+  ? new Date(s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  : new Date(s * 1000).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+
+async function api(path, options = {}) {
+  const response = await fetch("/admin" + path, {
+    ...options,
+    headers: { Authorization: "Bearer " + adminKey, "Content-Type": "application/json" },
+  });
+  const body = await response.json().catch(() => null);
+  if (response.ok) return body;
+  const error = new Error(body?.error?.message || `The gateway returned HTTP ${response.status}.`);
+  error.unauthorized = response.status === 401;
+  throw error;
+}
+
+function fail(error) {
+  if (error.unauthorized) {
+    signOut();
+    $("login").querySelector(".note").textContent = error.message;
+    return;
+  }
+  $("error").textContent = error instanceof TypeError ? "The gateway can't be reached." : error.message;
+  $("error").hidden = false;
+}
+
+function table(target, columns, rows, emptyText) {
+  const head = el("tr", {}, ...columns.map((c) => el("th", { className: c.num ? "num" : "", scope: "col", textContent: c.title })));
+  const body = rows.map((row) => el("tr", {}, ...columns.map((c) => {
+    const value = c.get(row);
+    return el("td", { className: c.num ? "num" : "" }, value instanceof Node ? value : String(value));
+  })));
+  if (!body.length) body.push(el("tr", {}, el("td", { className: "empty", colSpan: columns.length, textContent: emptyText })));
+  target.replaceChildren(el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
+}
+
+function niceMax(value) {
+  if (value <= 0) return 1;
+  const power = 10 ** Math.floor(Math.log10(value));
+  return [1, 2, 4, 5, 10].map((m) => m * power).find((m) => m >= value * 0.999999);
+}
+
+function columns(target, series, size, field, format, whatLabel) {
+  const width = Math.max(target.clientWidth, 280), height = 200;
+  const box = { left: 52, right: 8, top: 10, bottom: 24 };
+  const plotWidth = width - box.left - box.right, plotHeight = height - box.top - box.bottom;
+  let top = niceMax(Math.max(...series.map((p) => p[field])));
+  if (field === "requests") top = Math.max(top, 4);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": `${whatLabel} over time` });
+  for (const share of [0, 0.5, 1]) {
+    const y = box.top + plotHeight * (1 - share);
+    root.append(
+      svg("line", { x1: box.left, x2: width - box.right, y1: y, y2: y, stroke: share ? "var(--grid)" : "var(--axis)" }),
+      svg("text", { x: box.left - 8, y: y + 4, "text-anchor": "end" }, format(top * share)),
+    );
+  }
+  const slot = plotWidth / series.length;
+  const barWidth = Math.max(1, Math.min(24, slot - 2));
+  const every = Math.ceil(series.length / Math.max(2, Math.floor(plotWidth / 64)));
+  series.forEach((point, i) => {
+    const middle = box.left + slot * (i + 0.5), x = middle - barWidth / 2;
+    const h = plotHeight * point[field] / top, y = box.top + plotHeight - h;
+    const label = bucketLabel(point.start, size);
+    const hit = svg("rect", { class: "hit", x: box.left + slot * i, y: box.top, width: slot, height: plotHeight, tabindex: 0, role: "img", "aria-label": `${label}: ${format(point[field])}` });
+    const show = () => {
+      const tip = $("tip"), at = hit.getBoundingClientRect();
+      tip.replaceChildren(el("strong", { textContent: format(point[field]) }), `${whatLabel}, ${label}`);
+      tip.hidden = false;
+      const left = at.left + at.width / 2 - tip.offsetWidth / 2;
+      tip.style.left = Math.max(8, Math.min(left, innerWidth - tip.offsetWidth - 8)) + "px";
+      tip.style.top = Math.max(8, at.top + (y - box.top) * at.height / plotHeight - tip.offsetHeight - 8) + "px";
+    };
+    const hide = () => { $("tip").hidden = true; };
+    hit.addEventListener("pointerenter", show);
+    hit.addEventListener("focus", show);
+    hit.addEventListener("pointerleave", hide);
+    hit.addEventListener("blur", hide);
+    root.append(hit);
+    if (h > 0) {
+      const r = Math.min(4, h, barWidth / 2), base = box.top + plotHeight;
+      root.append(svg("path", { class: "bar", "pointer-events": "none", d: `M${x} ${base}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + barWidth - r}Q${x + barWidth} ${y} ${x + barWidth} ${y + r}V${base}Z` }));
+    }
+    if (i % every === 0) root.append(svg("text", { x: middle, y: height - 6, "text-anchor": "middle" }, label));
+  });
+  const values = el("div", { className: "scroll" });
+  table(values, [
+    { title: size < 86400 ? "Hour" : "Day (UTC)", get: (p) => bucketLabel(p.start, size) },
+    { title: whatLabel, num: true, get: (p) => format(p[field]) },
+  ], series, "");
+  const wasOpen = target.querySelector("details")?.open || false;
+  target.replaceChildren(root, el("details", { open: wasOpen }, el("summary", { textContent: "Show as table" }), values));
+}
+
+function tile(label, value, note) {
+  return el("div", { className: "card" },
+    el("div", { className: "label", textContent: label }),
+    el("div", { className: "value", textContent: value }),
+    el("div", { className: "note", textContent: note }));
+}
+
+function costText(row) {
+  return row.unpriced ? `${money(row.cost_usd)} + ${whole(row.unpriced)} unpriced` : money(row.cost_usd);
+}
+
+function showUsage(usage) {
+  const t = usage.totals, share = (n) => t.requests ? `${(100 * n / t.requests).toFixed(1)}% of requests` : "No requests yet";
+  $("tiles").replaceChildren(
+    tile("Cost", money(t.cost_usd), t.unpriced ? `${whole(t.unpriced)} requests had no known price` : "Estimated from list prices"),
+    tile("Requests", compact(t.requests), `${whole(t.average_latency_ms)} ms on average`),
+    tile("Tokens", compact(t.prompt_tokens + t.completion_tokens), `${compact(t.prompt_tokens)} in, ${compact(t.completion_tokens)} out`),
+    tile("Cache hits", compact(t.cache_hits), share(t.cache_hits)),
+    tile("Errors", compact(t.errors), share(t.errors)),
+  );
+  const unit = usage.bucket_seconds < 86400 ? "per hour" : "per day (UTC)";
+  $("requests-title").textContent = "Requests " + unit;
+  $("cost-title").textContent = "Cost " + unit;
+  columns($("requests-chart"), usage.series, usage.bucket_seconds, "requests", compact, "Requests");
+  columns($("cost-chart"), usage.series, usage.bucket_seconds, "cost_usd", money, "Cost");
+  const summary = (title) => [
+    { title, get: (r) => r.name },
+    { title: "Requests", num: true, get: (r) => whole(r.requests) },
+    { title: "Tokens", num: true, get: (r) => compact(r.prompt_tokens + r.completion_tokens) },
+    { title: "Cost", num: true, get: costText },
+    { title: "Errors", num: true, get: (r) => whole(r.errors) },
+  ];
+  table($("by-model"), summary("Model"), usage.by_model, "No requests in this period.");
+  table($("by-key"), summary("Key"), usage.by_key, "No requests in this period.");
+}
+
+function showStatus(status) {
+  const item = (text, bad) => el("span", {}, el("span", { className: bad ? "dot bad" : "dot" }), text);
+  const plain = (text) => el("span", { textContent: text });
+  $("status").replaceChildren(
+    ...status.providers.map((p) => item(`${p.name}: ${p.paused ? "paused after errors" : "on"}`, p.paused)),
+    plain(`Exact cache: ${status.exact_cache ? "on" : "off"}`),
+    plain(`Semantic cache: ${status.semantic_cache ? "on" : "off"}`),
+    plain(`Private data: ${{ off: "not checked", redact: "redacted", block: "blocked" }[status.pii_mode]}`),
+    plain(`Blocked terms: ${status.blocked_terms}`),
+    plain(`Default limit: ${status.default_requests_per_minute ? status.default_requests_per_minute + " requests per minute" : "none"}`),
+    ...Object.entries(status.routes).map(([name, models]) => plain(`Route ${name}: ${models.join(", then ")}`)),
+  );
+}
+
+function showKeys(keys) {
+  table($("keys"), [
+    { title: "Name", get: (k) => k.name },
+    { title: "Key", get: (k) => k.hint },
+    { title: "Requests/min", num: true, get: (k) => limit(k.requests_per_minute) },
+    { title: "Tokens/min", num: true, get: (k) => k.tokens_per_minute === null ? "No limit" : whole(k.tokens_per_minute) },
+    { title: "Monthly budget", num: true, get: (k) => k.monthly_budget_usd === null ? "No limit" : money(k.monthly_budget_usd) },
+    { title: "Created", get: (k) => dateTime(k.created_at) },
+    { title: "", get: (k) => {
+      if (k.revoked_at) return "Revoked";
+      const button = el("button", { type: "button", textContent: "Revoke" });
+      button.setAttribute("aria-label", `Revoke ${k.name}`);
+      button.addEventListener("click", async () => {
+        if (!confirm(`Revoke "${k.name}"? Apps using it will stop working, and this can't be undone.`)) return;
+        try { await api(`/keys/${k.id}`, { method: "DELETE" }); await load(); } catch (error) { fail(error); }
+      });
+      return button;
+    } },
+  ], keys, "No keys yet. Keys in GATEWAY_API_KEYS work too, and aren't listed here.");
+}
+
+function showRecent(rows) {
+  table($("recent"), [
+    { title: "Time", get: (r) => dateTime(r.created_at) },
+    { title: "Key", get: (r) => r.caller_name },
+    { title: "Model", get: (r) => r.model || r.requested_model },
+    { title: "Result", get: (r) => el("span", {}, el("span", { className: r.error ? "dot bad" : "dot" }), r.error ? `${r.status} ${r.error}` : String(r.status)) },
+    { title: "Cache", get: (r) => r.cache || "" },
+    { title: "Attempts", num: true, get: (r) => r.attempts },
+    { title: "Tokens", num: true, get: (r) => (r.tokens_estimated ? "~" : "") + whole(r.prompt_tokens + r.completion_tokens) },
+    { title: "Cost", num: true, get: (r) => money(r.cost_usd) },
+    { title: "Time taken", num: true, get: (r) => `${whole(r.latency_ms)} ms` },
+  ], rows, "No requests yet.");
+}
+
+let latest = 0;
+async function load() {
+  const turn = ++latest;
+  for (const button of $("ranges").children) button.setAttribute("aria-pressed", String(Number(button.dataset.days) === days));
+  $("content").classList.add("loading");
+  try {
+    const [usage, status, keys, recent] = await Promise.all([api(`/usage?days=${days}`), api("/status"), api("/keys"), api("/requests")]);
+    if (turn !== latest) return;
+    $("error").hidden = $("login").hidden = true;
+    $("app").hidden = false;
+    sessionStorage.setItem("adminKey", adminKey);
+    showUsage(usage); showStatus(status); showKeys(keys); showRecent(recent);
+  } catch (error) {
+    if (turn === latest) fail(error);
+  } finally {
+    if (turn === latest) $("content").classList.remove("loading");
+  }
+}
+
+function signOut() {
+  latest++;
+  adminKey = "";
+  sessionStorage.removeItem("adminKey");
+  $("created").hidden = $("app").hidden = true;
+  $("created").querySelector("code").textContent = "";
+  $("login").hidden = false;
+  $("login").querySelector("input").focus();
+}
+
+$("login").querySelector("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = $("login").querySelector("input");
+  adminKey = input.value.trim();
+  input.value = "";
+  load().then(() => { if ($("app").hidden && $("error").textContent) $("login").querySelector(".note").textContent = $("error").textContent; });
+});
+$("signout").addEventListener("click", signOut);
+$("refresh").addEventListener("click", load);
+$("ranges").addEventListener("click", (event) => {
+  if (event.target.dataset.days) { days = Number(event.target.dataset.days); load(); }
+});
+$("new-key").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target, body = {};
+  for (const [name, value] of new FormData(form)) if (value !== "") body[name] = name === "name" ? value : Number(value);
+  try {
+    const created = await api("/keys", { method: "POST", body: JSON.stringify(body) });
+    form.reset();
+    $("created").querySelector("code").textContent = created.key;
+    $("created").querySelector("button").textContent = "Copy";
+    $("created").hidden = false;
+    await load();
+  } catch (error) { fail(error); }
+});
+$("created").querySelector("button").addEventListener("click", async (event) => {
+  try {
+    await navigator.clipboard.writeText($("created").querySelector("code").textContent);
+    event.target.textContent = "Copied";
+  } catch { event.target.textContent = "Select the key and copy it"; }
+});
+let resizing;
+addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => { if (!$("app").hidden) load(); }, 200); });
+
+if (adminKey) load(); else signOut();
+</script>
+</body>
+</html>
