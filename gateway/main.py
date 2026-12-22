@@ -1,14 +1,18 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from redis.asyncio import Redis
 
+from gateway.api.chat import router as chat_router
 from gateway.api.health import CheckFn
 from gateway.api.health import router as health_router
 from gateway.core.config import Settings, get_settings
+from gateway.core.errors import register_error_handlers
 from gateway.core.logging import configure_logging
 from gateway.db.session import create_engine, create_session_factory, ping_database
+from gateway.providers.registry import build_registry
 
 
 def create_app(
@@ -16,11 +20,12 @@ def create_app(
     *,
     check_postgres: CheckFn | None = None,
     check_redis: CheckFn | None = None,
+    provider_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application.
 
-    Custom check callables may be injected for unit tests; otherwise real Postgres
-    and Redis clients are managed in the app lifespan.
+    Custom check callables and a provider HTTP transport may be injected for unit tests;
+    otherwise real clients are managed in the app lifespan.
     """
     app_settings = settings or get_settings()
     configure_logging(app_settings.log_level)
@@ -28,7 +33,16 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = app_settings
+        timeout = httpx.Timeout(app_settings.provider_timeout_seconds, connect=10.0)
+        async with (
+            httpx.AsyncClient(timeout=timeout, transport=provider_transport) as provider_client,
+            dependency_checks(app),
+        ):
+            app.state.providers = build_registry(app_settings, provider_client)
+            yield
 
+    @asynccontextmanager
+    async def dependency_checks(app: FastAPI) -> AsyncIterator[None]:
         if check_postgres is not None and check_redis is not None:
             app.state.check_postgres = check_postgres
             app.state.check_redis = check_redis
@@ -63,7 +77,9 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    register_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(chat_router)
     return app
 
 
