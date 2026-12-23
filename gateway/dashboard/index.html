@@ -289,7 +289,8 @@ function showStatus(status) {
   const item = (text, bad) => el("span", {}, el("span", { className: bad ? "dot bad" : "dot" }), text);
   const plain = (text) => el("span", { textContent: text });
   $("status").replaceChildren(
-    ...status.providers.map((p) => item(`${p.name}: ${p.paused ? "paused after errors" : "on"}`, p.paused)),
+    ...status.providers.map((name) => item(`${name}: on`, false)),
+    ...status.paused_models.map((name) => item(`${name}: paused after errors`, true)),
     plain(`Exact cache: ${status.exact_cache ? "on" : "off"}`),
     plain(`Semantic cache: ${status.semantic_cache ? "on" : "off"}`),
     plain(`Private data: ${{ off: "not checked", redact: "redacted", block: "blocked" }[status.pii_mode]}`),

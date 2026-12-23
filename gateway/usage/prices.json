@@ -38,6 +38,7 @@
     "gemini/gemini-helium": {"input": 1.5, "output": 7.5, "cached_input": 0.075},
     "gemini/gemini-4-hydrogen": {"input": 1.5, "output": 7.5, "cached_input": 0.075},
     "gemini/gemini-3.8-flash": {"input": 1.5, "output": 7.5, "cached_input": 0.15},
+    "gemini/gemini-3.5-flash-lite": {"input": 0.3, "output": 2.5, "cached_input": 0.03},
     "gemini/gemini-3.6-flash": {"input": 1.5, "output": 7.5, "cached_input": 0.15},
     "anthropic/claude-fable-5-2": {"input": 8, "output": 40, "cached_input": 0.2},
     "anthropic/claude-fable-5-1": {"input": 10, "output": 50, "cached_input": 0.25},

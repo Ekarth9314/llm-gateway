@@ -13,6 +13,7 @@ from gateway.core.errors import GatewayError
 from gateway.core.pipeline import ChatPipeline
 from gateway.core.security import hash_key, require_admin
 from gateway.db.models import ApiKey, RequestLog
+from gateway.providers.registry import ProviderRegistry
 
 HOUR = 3600
 DAY = 24 * HOUR
@@ -103,11 +104,10 @@ async def status(request: Request) -> dict[str, Any]:
     """Show which providers and features are on."""
     settings: Settings = request.app.state.settings
     pipeline: ChatPipeline = request.app.state.pipeline
+    registry: ProviderRegistry = request.app.state.providers
     return {
-        "providers": [
-            {"name": name, "paused": breaker.is_open}
-            for name, breaker in pipeline.router.breakers.items()
-        ],
+        "providers": [provider.name for provider in registry.providers],
+        "paused_models": pipeline.router.paused_models,
         "routes": settings.model_routes,
         "exact_cache": settings.cache_ttl_seconds > 0,
         "semantic_cache": settings.cache_ttl_seconds > 0

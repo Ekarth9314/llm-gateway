@@ -34,12 +34,17 @@ def read_usage(usage: object) -> Usage | None:
     """Read an OpenAI ``usage`` object, or return None if there isn't one."""
     if not isinstance(usage, dict) or not isinstance(usage.get("prompt_tokens"), int):
         return None
+    completion = usage.get("completion_tokens") or 0
+    total = usage.get("total_tokens")
+    if isinstance(total, int):
+        # Gemini bills thinking tokens as output, but reports them only in the total.
+        completion = max(completion, total - usage["prompt_tokens"])
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     return Usage(
         prompt_tokens=usage["prompt_tokens"],
         cached_tokens=cached or 0,
-        completion_tokens=usage.get("completion_tokens") or 0,
+        completion_tokens=completion,
     )
 
 

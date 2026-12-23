@@ -15,7 +15,7 @@ from gateway.routing import router as routing
 from gateway.routing.router import CircuitBreaker
 from gateway.safety.scanner import redact
 from gateway.usage.pricing import PriceBook
-from gateway.usage.tokens import Usage
+from gateway.usage.tokens import Usage, read_usage
 from tests.conftest import running_app
 
 AUTH = {"Authorization": "Bearer test-key"}
@@ -66,6 +66,12 @@ async def test_unknown_price_is_reported_as_unknown_not_free(test_settings: Sett
         assert (await last_request(client))["cost_usd"] is None
         usage = (await client.get("/admin/usage", headers=ADMIN)).json()
         assert usage["totals"]["unpriced"] == 1
+
+
+def test_thinking_tokens_missing_from_the_reply_count_are_included() -> None:
+    gemini = read_usage({"prompt_tokens": 25, "completion_tokens": 2, "total_tokens": 1215})
+    assert gemini == Usage(prompt_tokens=25, completion_tokens=1190)
+    assert read_usage(USAGE) == Usage(prompt_tokens=1000, completion_tokens=500)
 
 
 def test_price_book_uses_cached_and_long_context_rates() -> None:
@@ -271,7 +277,7 @@ async def test_retries_only_what_can_recover(
         assert (await last_request(client))["attempts"] == expected
 
 
-async def test_failing_provider_is_paused(test_settings: Settings) -> None:
+async def test_failing_model_is_paused(test_settings: Settings) -> None:
     calls = 0
 
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -284,10 +290,20 @@ async def test_failing_provider_is_paused(test_settings: Settings) -> None:
             (await client.post(CHAT_URL, json=chat(), headers=AUTH)).json()["error"]["code"]
             for _ in range(3)
         ]
-        assert codes == ["provider_unavailable", "provider_unavailable", "provider_paused"]
+        assert codes == ["provider_unavailable", "provider_unavailable", "model_paused"]
         assert calls == 2
-        providers = (await client.get("/admin/status", headers=ADMIN)).json()["providers"]
-        assert {"name": "openai", "paused": True} in providers
+        status = (await client.get("/admin/status", headers=ADMIN)).json()
+        assert status["paused_models"] == ["openai/gpt-4o"]
+
+
+async def test_one_failing_model_does_not_pause_the_others(test_settings: Settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if json.loads(request.content)["model"] == "busy" else reply()
+
+    async with running_app(test_settings, handler, breaker_threshold=1) as (client, _):
+        for model, status in (("busy", 502), ("busy", 503), ("fine", 200)):
+            response = await client.post(CHAT_URL, json=chat(model), headers=AUTH)
+            assert response.status_code == status
 
 
 def test_breaker_lets_one_test_request_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,8 +314,6 @@ def test_breaker_lets_one_test_request_through(monkeypatch: pytest.MonkeyPatch) 
     assert not breaker.allow()
     now = 131.0
     assert [breaker.allow(), breaker.allow()] == [True, False]
-    breaker.record_success()
-    assert breaker.allow() and not breaker.is_open
 
 
 def test_empty_route_is_rejected() -> None:

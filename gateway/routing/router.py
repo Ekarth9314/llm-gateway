@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 BASE_DELAY_SECONDS = 0.5
 MAX_DELAY_SECONDS = 5.0
+MAX_BREAKERS = 1000
 
 
 @dataclass(frozen=True)
@@ -33,7 +34,7 @@ class Outcome[T]:
 
 
 class CircuitBreaker:
-    """Stops calling a provider that keeps failing, then lets one request test it."""
+    """Stops calling a model that keeps failing, then lets one request test it."""
 
     def __init__(self, threshold: int, cooldown_seconds: float) -> None:
         self._threshold = threshold
@@ -43,26 +44,20 @@ class CircuitBreaker:
 
     @property
     def is_open(self) -> bool:
-        return self._opened_at is not None
+        return self._opened_at is not None and time.monotonic() - self._opened_at < self._cooldown
 
     def allow(self) -> bool:
-        if self._opened_at is None:
-            return True
-        now = time.monotonic()
-        if now - self._opened_at < self._cooldown:
+        if self.is_open:
             return False
-        # Restart the cooldown so that only this one request goes through as the test.
-        self._opened_at = now
+        if self._opened_at is not None:
+            # Restart the cooldown so that only this one request goes through as the test.
+            self._opened_at = time.monotonic()
         return True
 
     def record_failure(self) -> None:
         self._failures += 1
         if self._failures >= self._threshold:
             self._opened_at = time.monotonic()
-
-    def record_success(self) -> None:
-        self._failures = 0
-        self._opened_at = None
 
 
 class ModelRouter:
@@ -78,14 +73,19 @@ class ModelRouter:
         self._registry = registry
         self._routes = routes
         self._max_retries = max_retries
-        self.breakers = {
-            provider.name: CircuitBreaker(breaker_threshold, breaker_cooldown_seconds)
-            for provider in registry.providers
-        }
+        self._breaker_threshold = breaker_threshold
+        self._breaker_cooldown = breaker_cooldown_seconds
+        # One for each model that is failing now. Models are separate because one can be
+        # overloaded while others from the same provider work.
+        self._breakers: dict[str, CircuitBreaker] = {}
 
     @property
     def route_names(self) -> list[str]:
         return list(self._routes)
+
+    @property
+    def paused_models(self) -> list[str]:
+        return [name for name, breaker in self._breakers.items() if breaker.is_open]
 
     def targets(self, model: str) -> list[Target]:
         """Return the models to try, in order. Unconfigured providers in a route are skipped."""
@@ -110,14 +110,14 @@ class ModelRouter:
         attempts = 0
         error: GatewayError | None = None
         for target in targets:
-            breaker = self.breakers[target.provider.name]
             for retry in range(self._max_retries + 1):
-                if not breaker.allow():
+                breaker = self._breakers.get(target.name)
+                if breaker is not None and not breaker.allow():
                     error = error or GatewayError(
                         503,
-                        f"Provider '{target.provider.name}' keeps failing and is paused briefly.",
+                        f"'{target.name}' keeps failing and is paused briefly.",
                         error_type="provider_error",
-                        code="provider_paused",
+                        code="model_paused",
                     )
                     break
                 attempts += 1
@@ -127,21 +127,29 @@ class ModelRouter:
                     error = exc
                     error.attempts = attempts
                     if exc.provider_down:
-                        breaker.record_failure()
+                        self._record_failure(target.name)
                     elif exc.recovery is Recovery.NONE:
-                        breaker.record_success()
+                        self._breakers.pop(target.name, None)
                         raise
                     delay = _retry_delay(exc, retry)
                     if retry == self._max_retries or delay is None:
                         break
                     await asyncio.sleep(delay)
                 else:
-                    breaker.record_success()
+                    self._breakers.pop(target.name, None)
                     return Outcome(result, target, attempts)
             logger.warning("Giving up on %s", target.name)
         assert error is not None  # There is always at least one target.
         error.attempts = attempts
         raise error
+
+    def _record_failure(self, name: str) -> None:
+        if name not in self._breakers:
+            # Callers choose model names, so cap how many can be remembered.
+            while len(self._breakers) >= MAX_BREAKERS:
+                del self._breakers[next(iter(self._breakers))]
+            self._breakers[name] = CircuitBreaker(self._breaker_threshold, self._breaker_cooldown)
+        self._breakers[name].record_failure()
 
 
 def _retry_delay(error: GatewayError, retry: int) -> float | None:

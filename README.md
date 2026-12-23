@@ -5,7 +5,7 @@ Self-hosted OpenAI-compatible gateway that sits between applications and LLM pro
 - **Providers:** OpenAI, Anthropic, Gemini, and Ollama behind one API, with streaming.
 - **Keys and limits:** a key per app, with requests per minute, tokens per minute, and a monthly budget.
 - **Usage:** tokens, cost, and speed of every request. Prompts and replies are not logged.
-- **Routing:** retries, fallback models, and a pause for providers that keep failing.
+- **Routing:** retries, fallback models, and a pause for models that keep failing.
 - **Caching:** reuse replies to identical requests, or to similar questions.
 - **Safety:** redact or block private data, and block chosen terms.
 - **Dashboard:** usage charts, key management, and recent requests at `/dashboard`.
